@@ -1,0 +1,182 @@
+---
+title: "Clinical Trial Data Preparation & Exploratory Analysis: Diabetes Mellitus"
+author: "Subha Das"
+date: "2026-11-30"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    theme: flatly
+    highlight: tango
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Setup, Package Installation & Data Import
+
+```{r packages-and-import}
+required_pkgs <- c("readxl", "dplyr", "tidyr", "ggplot2", "datadictionary", "summarytools", "knitr")
+new_pkgs <- required_pkgs[!(required_pkgs %in% installed.packages()[, "Package"])]
+if (length(new_pkgs) > 0) install.packages(new_pkgs, repos = "[https://cloud.r-project.org](https://cloud.r-project.org)")
+
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(datadictionary)
+library(summarytools)
+library(knitr)
+
+# Ensure working directory is set to the folder containing 'Diabetes Mellitus (1).xlsx'
+raw_df <- read_excel("Diabetes Mellitus (1).xlsx", sheet = "simulated_trial_messy_fbg")
+
+dim(raw_df)
+head(raw_df)
+```
+
+## 2. Data Cleaning & Categorical Coding
+
+```{r data-cleaning}
+clean_df <- raw_df %>%
+  # 1. Remove 10 exact duplicate rows (N = 210 -> 200)
+  distinct() %>%
+  
+  # 2. Recode biologically/logically implausible entries to NA
+  mutate(
+    age = ifelse(age < 18 | age > 110, NA_real_, as.numeric(age)),
+    edu = ifelse(edu < 0 | edu > 30, NA_real_, as.numeric(edu)),
+    glucose_baseline = ifelse(glucose_baseline < 50 | glucose_baseline > 600, NA_real_, glucose_baseline),
+    glucose_12wk = ifelse(glucose_12wk < 50 | glucose_12wk > 600, NA_real_, glucose_12wk)
+  ) %>%
+  
+  # 3. Code categorical variables & preserve numeric mappings
+  mutate(
+    id = as.integer(id),
+    arm_code = ifelse(arm == "Treatment", 1L, 0L),
+    arm = factor(arm, levels = c("Control", "Treatment")),
+    
+    ses_code = case_when(
+      ses == "Lower" ~ 1L,
+      ses == "Middle" ~ 2L,
+      ses == "Higher" ~ 3L
+    ),
+    ses = factor(ses, levels = c("Lower", "Middle", "Higher"), ordered = TRUE),
+    
+    sex_code = ifelse(sex == "Male", 1L, 0L),
+    sex = factor(sex, levels = c("Female", "Male")),
+    
+    cured_code = case_when(
+      cured == "Not cured" ~ 0L,
+      cured == "Cured" ~ 1L,
+      TRUE ~ NA_integer_
+    ),
+    cured = factor(cured, levels = c("Not cured", "Cured"))
+  )
+
+colSums(is.na(clean_df))
+```
+
+## 3. Structure, Dimensions & Variable Descriptions
+
+```{r structure}
+str(clean_df)
+cat("Cleaned Dataset Dimensions:", nrow(clean_df), "rows x", ncol(clean_df), "columns\n")
+```
+
+* **`id` (Integer):** Unique numerical study identifier assigned to each of the 200 trial participants.
+* **`arm` (Nominal Factor; `arm_code`: 0 = Control, 1 = Treatment):** Randomized clinical trial arm assignment indicating standard control versus active treatment.
+* **`age` (Continuous Numeric):** Participant age in completed years at trial enrollment.
+* **`ses` (Ordinal Factor; `ses_code`: 1 = Lower, 2 = Middle, 3 = Higher):** Ordered categorical classification of participant socioeconomic status.
+* **`sex` (Nominal Factor; `sex_code`: 0 = Female, 1 = Male):** Biological sex of the trial participant.
+* **`edu` (Discrete Numeric):** Total formal education completed by the participant in years.
+* **`glucose_baseline` (Continuous Numeric):** Fasting blood glucose (FBG) concentration in mg/dL measured at baseline.
+* **`glucose_12wk` (Continuous Numeric):** Fasting blood glucose (FBG) concentration in mg/dL measured at the 12-week follow-up visit.
+* **`cured` (Nominal Factor; `cured_code`: 0 = Not cured, 1 = Cured):** Binary clinical remission status at 12 weeks ($\text{FBG} \le 126.0\text{ mg/dL}$).
+
+## 4. Data Dictionary (`datadictionary` & `summarytools`)
+
+```{r data-dictionary}
+var_labels <- c(
+  id               = "Participant Study ID (1-200)",
+  arm              = "Trial Arm (0 = Control, 1 = Treatment)",
+  age              = "Age at Enrollment (years)",
+  ses              = "Socioeconomic Status (1 = Lower, 2 = Middle, 3 = Higher)",
+  sex              = "Biological Sex (0 = Female, 1 = Male)",
+  edu              = "Formal Education Completed (years)",
+  glucose_baseline = "Baseline Fasting Blood Glucose (mg/dL)",
+  glucose_12wk     = "12-Week Fasting Blood Glucose (mg/dL)",
+  cured            = "12-Week Remission Status (0 = Not cured, 1 = Cured)",
+  arm_code         = "Numeric Code for Trial Arm (0 = Control, 1 = Treatment)",
+  ses_code         = "Numeric Code for SES (1 = Lower, 2 = Middle, 3 = Higher)",
+  sex_code         = "Numeric Code for Sex (0 = Female, 1 = Male)",
+  cured_code       = "Numeric Code for Cured Status (0 = Not cured, 1 = Cured)"
+)
+
+trial_dict <- create_dictionary(clean_df, var_labels = var_labels)
+kable(trial_dict, caption = "Table 1: Comprehensive Data Dictionary & Categorical Mappings")
+```
+
+```{r summarytools-profile, results='asis'}
+print(
+  dfSummary(
+    clean_df %>% select(id, arm, age, ses, sex, edu, glucose_baseline, glucose_12wk, cured),
+    plain.ascii = FALSE, style = "grid", graph.magnif = 0.75, valid.col = TRUE
+  ),
+  method = "render"
+)
+```
+
+## 5. Outlier Detection (Boxplots & IQR Rule)
+
+```{r outlier-detection, fig.width=10, fig.height=6}
+num_vars <- c("age", "edu", "glucose_baseline", "glucose_12wk")
+
+iqr_summary <- lapply(num_vars, function(v) {
+  x <- clean_df[[v]]
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
+  iqr_val <- q3 - q1
+  lf <- q1 - 1.5 * iqr_val
+  uf <- q3 + 1.5 * iqr_val
+  out_vals <- x[!is.na(x) & (x < lf | x > uf)]
+  data.frame(
+    Variable = v,
+    Q1 = round(q1, 2),
+    Median = round(median(x, na.rm = TRUE), 2),
+    Q3 = round(q3, 2),
+    IQR = round(iqr_val, 2),
+    Lower_Fence = round(lf, 2),
+    Upper_Fence = round(uf, 2),
+    Outlier_Count = length(out_vals),
+    Outlier_Values = ifelse(length(out_vals) == 0, "None", paste(out_vals, collapse = ", "))
+  )
+}) %>% bind_rows()
+
+kable(iqr_summary, caption = "Table 2: IQR Outlier Diagnostics Across Numeric Variables")
+
+clean_df %>%
+  select(id, all_of(num_vars)) %>%
+  pivot_longer(cols = all_of(num_vars), names_to = "Variable", values_to = "Value") %>%
+  ggplot(aes(x = Variable, y = Value, fill = Variable)) +
+  geom_boxplot(outlier.colour = "#D9534F", outlier.shape = 16, outlier.size = 2.5, alpha = 0.75) +
+  facet_wrap(~Variable, scales = "free", ncol = 2) +
+  theme_minimal(base_size = 12) +
+  labs(
+    title = "Boxplot Outlier Inspection of Continuous & Discrete Clinical Variables",
+    subtitle = "Red points denote statistical outliers beyond 1.5 x IQR (post-cleaning of implausible entries)",
+    x = NULL, y = "Measured Value"
+  ) +
+  theme(legend.position = "none")
+```
+
+**Outlier Retention Decision:** All 7 mild IQR outliers (`edu = 22`; `glucose_baseline = 98.3, 103.1, 231.9`; `glucose_12wk = 104.7, 109.7, 219.2`) are **kept** because they represent clinically valid values (including post-treatment normoglycemic responders), whereas removing or capping them would bias downstream treatment-effect estimates.
+
+## 6. Save Cleaned Dataset
+
+```{r save-cleaned-data}
+saveRDS(clean_df, file = "diabetes_cleaned.rds")
+write.csv(clean_df, file = "diabetes_cleaned.csv", row.names = FALSE)
+```
